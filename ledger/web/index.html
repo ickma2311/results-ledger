@@ -39,6 +39,7 @@
 <header>
   <h1>Results Ledger</h1>
   <p>Benchmark numbers from papers, stored in a Relate graph. Two papers that report different numbers for the same model and benchmark make a conflict.</p>
+  <p id="topic"></p>
 </header>
 <div id="stats"></div>
 <main>
@@ -76,6 +77,8 @@ const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;
 const abs = id => `<a href="https://arxiv.org/abs/${esc(id)}" target="_blank" rel="noopener">${esc(id)}</a>`;
 
 async function init() {
+  const tp = await get("/api/topic");
+  $("#topic").innerHTML = `Topic: <b>${esc(tp.title || tp.slug)}</b>`;
   const st = await get("/api/stats");
   const pick = ["Paper", "Result", "Method", "Dataset", "AGREES_WITH", "DISAGREES_WITH", "CITES"];
   const name = {Paper:"papers", Result:"results", Method:"models and methods", Dataset:"benchmarks",

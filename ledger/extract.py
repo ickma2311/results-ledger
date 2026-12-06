@@ -1,6 +1,7 @@
 """Extract result rows from paper tables with Claude Haiku 5.5 (Message Batches API, half price).
 
-Step 2 of the pipeline. Needs ANTHROPIC_API_KEY.
+Step 2 of the pipeline. Needs Claude_API_KEY (or ANTHROPIC_API_KEY). The topic (topic.json in the data folder)
+says which area and benchmarks to read; the GSM8K demo is the default.
 
     python -m ledger.extract submit      # send one batch for all papers not yet extracted
     python -m ledger.extract collect     # wait for the batch, write data/results_raw.jsonl
@@ -23,6 +24,7 @@ from anthropic.types.message_create_params import MessageCreateParamsNonStreamin
 from anthropic.types.messages.batch_create_params import Request
 
 from . import spend
+from . import topic as T
 from .paths import DATA
 
 MODEL = os.environ.get("LEDGER_EXTRACT_MODEL", "claude-haiku-5-5")
@@ -43,20 +45,21 @@ ROW = {
     "properties": {
         "table_n": {"type": "integer", "description": "n of the table the number is in"},
         "row_label": {**S, "description": "the row (or column) label as written in the table"},
-        "base_model": {**S_NULL, "description": "the underlying LLM with its size, e.g. 'Llama-2-7B', 'GPT-4', 'Mistral-7B'; null if none"},
-        "technique": {**S_NULL, "description": "prompting or training method, e.g. 'CoT', 'PoT', 'Self-Consistency', 'SFT', 'RFT', or the paper's own method name; null for the plain model"},
+        "base_model": {**S_NULL, "description": "the underlying LLM with its size, e.g. 'Llama-2-7B', 'GPT-4', 'Mistral-7B'; null if the system is not built on an LLM"},
+        "technique": {**S_NULL, "description": "prompting, training or system method, e.g. 'CoT', 'Self-Consistency', 'SFT', 'RAG', 'BM25', or the paper's own method name; null for the plain model"},
         "is_this_paper": {"type": "boolean", "description": "true if the row is the method this paper proposes"},
-        "dataset": {**S, "description": "benchmark name as written, e.g. 'GSM8K', 'MATH', 'MATH-500', 'SVAMP'"},
-        "metric": {**S, "description": "e.g. 'accuracy', 'pass@1', 'maj@64', 'exact match'"},
+        "dataset": {**S, "description": "benchmark name as written, e.g. 'GSM8K', 'MMLU', 'RULER', 'HotpotQA'"},
+        "metric": {**S, "description": "as written, e.g. 'accuracy', 'pass@1', 'maj@64', 'exact match', 'F1', 'nDCG@10'"},
         "value": {"type": "number", "description": "the number exactly as printed in the table"},
         "shots": {**I_NULL, "description": "number of in-context examples (0 for zero-shot); null if not stated"},
         "cot": {**B_NULL, "description": "chain-of-thought answers; null if not stated"},
         "sampling": {**S_NULL, "description": "'greedy', 'maj@k', 'best-of-n', 'pass@k' etc.; null if not stated"},
         "tool_use": {**B_NULL, "description": "uses a code interpreter or a calculator"},
+        "setting": {**S_NULL, "description": "another test condition that changes the number, as written: context length, memory or token budget, retriever, data split, resolution; null if none"},
         "source_note": {**S_NULL, "description": "if the table says the number is copied from another paper (a \\cite key, a dagger note, 'reported in'), the cite key or note; else null"},
     },
     "required": ["table_n", "row_label", "base_model", "technique", "is_this_paper", "dataset", "metric",
-                 "value", "shots", "cot", "sampling", "tool_use", "source_note"],
+                 "value", "shots", "cot", "sampling", "tool_use", "setting", "source_note"],
     "additionalProperties": False,
 }
 SCHEMA = {
@@ -69,16 +72,30 @@ SCHEMA = {
     "additionalProperties": False,
 }
 
-SYSTEM = """You extract benchmark results from the LaTeX tables of machine learning papers.
-The area is math word-problem reasoning of language models (GSM8K, MATH, MATH-500, SVAMP, ASDiv, AQuA, MAWPS and similar).
+SYSTEM_TEMPLATE = """You extract benchmark results from the LaTeX tables of machine learning papers.
+The area is {area}.{benchmarks}
 
 Rules:
 - Give one result per (row, benchmark, metric) cell that holds a number for a benchmark of this area. Skip other benchmarks, averages, and cells with no number.
 - Copy each value exactly as printed (56.8 stays 56.8; do not convert 0.568 to 56.8). Strip bold, underline, colors, \\pm parts and arrows.
 - Do not compute, round or guess a number. If you cannot read a cell, skip it.
-- Read the caption, the column headers and multi-row labels to fill shots, cot, sampling and tool_use. Use null when the table does not say.
+- Read the caption, the column headers and multi-row labels to fill shots, cot, sampling, tool_use and setting. Use null when the table does not say.
 - base_model is the LLM that produces the answer, with its size when the table gives it.
 - At most 150 results per paper. Prefer the main results table when there are more."""
+
+
+def system_prompt(topic: dict) -> str:
+    names = [b["name"] for b in topic.get("benchmarks", [])]
+    extra = ""
+    if names and topic.get("profile") != "math":
+        extra = "\nBenchmarks of this area include: " + ", ".join(names) + "."
+        if topic.get("accept_other_benchmarks"):
+            extra += " Other benchmarks of the same area also count."
+    return SYSTEM_TEMPLATE.format(area=topic["area"], benchmarks=extra)
+
+
+TOPIC = T.load(DATA)
+SYSTEM = system_prompt(TOPIC)
 
 
 def _user_text(p: dict) -> str:

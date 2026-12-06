@@ -2,14 +2,16 @@
 
 Step 3 of the pipeline. No network, no API key.
 
-    python -m ledger.build_graph            # rebuilds data/ledger.rl from data/*.jsonl
+    python -m ledger.build_graph            # rebuilds data/ledger.rl from data/*.jsonl (the GSM8K demo)
+    LEDGER_DATA=topics/<slug> python -m ledger.build_graph    # one topic's graph
 
 Graph model
+    (:Topic {slug, title, question, area, arxiv_query, profile})   one per store: what the graph covers
     (:Paper {id, title, published, url, proposed_method})
     (:Method {key, name, family})          an evaluated system: a base LLM, or a named method on a base LLM
     (:Dataset {name}) (:Metric {name})
     (:Table {key, paper_id, n, label, caption})
-    (:Setup {key, shots, cot, sampling, tool_use, style})
+    (:Setup {key, shots, cot, sampling, tool_use, style, setting})   setting: context length, budget, split ...
     (:Result {id, value, label, in_source, scaled, copied_from})
 
     (Paper)-[:PROPOSES]->(Method)          (Method)-[:BASED_ON]->(Method)
@@ -31,6 +33,7 @@ from itertools import combinations
 import relate
 
 from . import normalize as N
+from . import topic as T
 from .paths import DATA, STORE
 
 SUBSET = re.compile(r"subset|slice|sampled|\bn\s*=|[\-_]v\d\b", re.I)
@@ -40,6 +43,7 @@ GAP_REL = 0.03  # 3 percent of the larger number
 
 def load_rows(extracted: list[dict] | None = None) -> tuple[list[dict], list[dict]]:
     """Graph rows from the extracted tables; `extracted` replaces data/results_raw.jsonl (for model checks)."""
+    N.configure(T.load(DATA))
     papers = {json.loads(l)["arxiv_id"]: json.loads(l) for l in (DATA / "papers.jsonl").read_text().splitlines() if l.strip()}
     if extracted is None:
         extracted = [json.loads(l) for l in (DATA / "results_raw.jsonl").read_text().splitlines() if l.strip()]
@@ -63,7 +67,7 @@ def load_rows(extracted: list[dict] | None = None) -> tuple[list[dict], list[dic
             if not 0 <= r["value_pct"] <= 100:
                 continue  # a score is on the percent scale; anything else is a delta or a count
             key, base, name = N.system(r, e.get("proposed_method"))
-            if N.dataset(r.get("row_label") or "") or key in ("unknown", "random", "ours"):
+            if N.is_benchmark_name(r.get("row_label") or "") or key in ("unknown", "random", "ours"):
                 continue  # a transposed table: the row label is a benchmark, so the method is not known
             setup_key, setup = N.setup(r)
             results.append({
@@ -120,7 +124,7 @@ def pick_main(results: list[dict]) -> list[dict]:
     return out
 
 
-SETUP_FIELDS = ["shots", "cot", "sampling", "tool_use", "style"]
+SETUP_FIELDS = ["shots", "cot", "sampling", "tool_use", "style", "setting"]
 
 
 def explain(a: dict, b: dict) -> list[str]:
@@ -146,6 +150,8 @@ def compare(results: list[dict]) -> tuple[list[dict], list[dict]]:
         for a, b in combinations(rs, 2):
             if a["paper"] == b["paper"]:
                 continue
+            if a["setup_setting"] and b["setup_setting"] and a["setup_setting"] != b["setup_setting"]:
+                continue  # two stated test conditions (8k vs 128k context): two different measurements, not a conflict
             gap = round(abs(a["value"] - b["value"]), 4)
             hi, lo = (a, b) if a["value"] >= b["value"] else (b, a)
             if gap < 1e-9:
@@ -153,7 +159,10 @@ def compare(results: list[dict]) -> tuple[list[dict], list[dict]]:
             elif gap >= GAP_ABS and gap >= GAP_REL * hi["value"]:
                 why = explain(hi, lo)
                 known = [w for w in why if "?" not in w]
-                stated = hi["setup_shots"] is not None and lo["setup_shots"] is not None
+                if N.profile() == "math":
+                    stated = hi["setup_shots"] is not None and lo["setup_shots"] is not None
+                else:  # any setup field that both tables state (and that is the same, as `why` is empty)
+                    stated = any(hi[f"setup_{f}"] is not None and lo[f"setup_{f}"] is not None for f in SETUP_FIELDS)
                 if known:
                     kind = "explained"
                 elif why or not stated:
@@ -189,6 +198,12 @@ def build(store) -> dict:
         "CREATE INDEX FOR (s:Setup) ON (s.key)",
     ]:
         conn.execute(stmt)
+    t = T.load(DATA)
+    conn.execute("CREATE (:Topic {slug: $slug, title: $title, question: $question, area: $area, "
+                 "arxiv_query: $q, profile: $profile, benchmarks: $bench})",
+                 {"slug": t["slug"], "title": t.get("title", ""), "question": t.get("question", ""), "area": t["area"],
+                  "q": t["arxiv_query"], "profile": t["profile"],
+                  "bench": ", ".join(b["name"] for b in t.get("benchmarks", []))})
     ids = {p["arxiv_id"] for p in papers}
     for ch in chunks([{"id": p["arxiv_id"], "title": p["title"], "published": p["published"],
                        "url": f"https://arxiv.org/abs/{p['arxiv_id']}",
@@ -219,7 +234,7 @@ def build(store) -> dict:
     conn.execute("UNWIND $rows AS n CREATE (:Metric {name: n})", {"rows": sorted({r["metric"] for r in results})})
     setups = {r["setup_key"]: {"key": r["setup_key"], **{f: r[f"setup_{f}"] for f in SETUP_FIELDS}} for r in results}
     conn.execute("UNWIND $rows AS r CREATE (:Setup {key: r.key, shots: r.shots, cot: r.cot, sampling: r.sampling, "
-                 "tool_use: r.tool_use, style: r.style})", {"rows": list(setups.values())})
+                 "tool_use: r.tool_use, style: r.style, setting: r.setting})", {"rows": list(setups.values())})
     for ch in chunks(results, 300):
         conn.execute(
             "UNWIND $rows AS r "

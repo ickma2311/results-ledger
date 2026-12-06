@@ -1,6 +1,7 @@
 """Ask the ledger a question in plain words. Claude Sonnet 5.5 calls the graph queries as tools.
 
     python -m ledger.agent "Which GSM8K numbers for Llama-2-7B disagree, and why?"
+    python -m ledger ask --topic long-context "Which RULER numbers disagree?"
 
 Answer number gate: every number in the answer must appear in a tool result of this run. If one does not,
 the answer is marked and the numbers are listed, so a reader never gets a number that the graph does not hold.
@@ -19,8 +20,8 @@ from .llm import client as make_client
 MODEL = "claude-sonnet-5-5"
 MAX_STEPS = 8
 
-SYSTEM = """You answer questions about benchmark results reported in machine learning papers on math reasoning
-(GSM8K, MATH, SVAMP and others). The data is a graph: papers report results; a result has a method or model,
+SYSTEM = """You answer questions about benchmark results reported in machine learning papers.
+The graph covers this topic: {area} (benchmarks: {benchmarks}). The data is a graph: papers report results; a result has a method or model,
 a benchmark, a metric and a setup (shots, chain of thought, sampling, tool use). Two results for the same
 method, benchmark and metric from two papers are linked as AGREES_WITH or DISAGREES_WITH (with the gap and the
 setup fields that differ).
@@ -46,8 +47,8 @@ TOOLS = [
     _tool("conflicts", "Pairs of papers that report different numbers for the same method, benchmark and metric, "
           "largest gap first. kind is explained, unclear or unexplained.",
           {"dataset": S_NULL, "kind": S_NULL}, ["dataset", "kind"]),
-    _tool("best", "Highest reported numbers on one benchmark (metric 'accuracy' unless asked).",
-          {"dataset": S, "metric": S}, ["dataset", "metric"]),
+    _tool("best", "Highest reported numbers on one benchmark. metric null means the benchmark's most used metric.",
+          {"dataset": S, "metric": S_NULL}, ["dataset", "metric"]),
     _tool("evidence", "Every number reported for a method or model (part of its name, for example 'llama-2-7b' "
           "or 'metamath'), with paper, table and setup.", {"method": S, "dataset": S_NULL}, ["method", "dataset"]),
     _tool("beats", "Head-to-head: tables that report method a and method b on one benchmark in the same table.",
@@ -63,7 +64,7 @@ def run_tool(conn, name: str, args: dict) -> list[dict]:
     if name == "conflicts":
         return Q.conflicts(conn, args.get("dataset"), args.get("kind"), 15)
     if name == "best":
-        return Q.best(conn, args["dataset"], args.get("metric") or "accuracy", 10)
+        return Q.best(conn, args["dataset"], args.get("metric") or None, 10)
     if name == "evidence":
         return Q.evidence(conn, args["method"], args.get("dataset"))[:40]
     if name == "beats":
@@ -95,10 +96,12 @@ def ask(question: str, conn=None, verbose: bool = False) -> dict:
     conn = conn or Q.connect()
     spend.check(0.10)
     client = make_client()
+    t = Q.topic(conn)
+    system = SYSTEM.format(area=t.get("area") or "", benchmarks=t.get("benchmarks") or "see the datasets tool")
     messages = [{"role": "user", "content": question}]
     evidence: list[str] = []
     for _ in range(MAX_STEPS):
-        msg = client.messages.create(model=MODEL, max_tokens=4000, system=SYSTEM, tools=TOOLS,
+        msg = client.messages.create(model=MODEL, max_tokens=4000, system=system, tools=TOOLS,
                                      output_config={"effort": "low"}, messages=messages)
         spend.record("agent", MODEL, msg.usage, note=question[:80])
         if msg.stop_reason == "refusal":

@@ -1,0 +1,48 @@
+{
+ "slug": "gsm8k",
+ "title": "Math reasoning (GSM8K demo)",
+ "question": "Which reported results for language models on math word problems (GSM8K and similar) agree, and which do not?",
+ "area": "math word-problem reasoning of language models (GSM8K, MATH, MATH-500, SVAMP, ASDiv, AQuA, MAWPS and similar)",
+ "arxiv_query": "abs:GSM8K",
+ "since": "20230101",
+ "profile": "math",
+ "benchmarks": [
+  {
+   "name": "GSM8K",
+   "aliases": [
+    "GSM-8K",
+    "GSM 8K"
+   ]
+  },
+  {
+   "name": "MATH",
+   "aliases": [
+    "MATH-500",
+    "Competition MATH"
+   ]
+  },
+  {
+   "name": "SVAMP",
+   "aliases": []
+  },
+  {
+   "name": "ASDiv",
+   "aliases": []
+  },
+  {
+   "name": "AQuA",
+   "aliases": [
+    "AQuA-RAT"
+   ]
+  },
+  {
+   "name": "MAWPS",
+   "aliases": []
+  },
+  {
+   "name": "Minerva",
+   "aliases": []
+  }
+ ],
+ "accept_other_benchmarks": false
+}

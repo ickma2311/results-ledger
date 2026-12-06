@@ -38,12 +38,32 @@ def conflicts(conn, dataset: str | None = None, kind: str | None = None, limit: 
         ORDER BY d.gap DESC LIMIT $limit""", dataset=dataset, kind=kind, limit=limit)
 
 
-def best(conn, dataset: str, metric: str = "accuracy", limit: int = 10) -> list[dict]:
-    """Highest reported numbers on one benchmark, with the paper that reports each."""
+def topic(conn) -> dict:
+    """What the store covers: the Topic node (an old store with no Topic node is the GSM8K demo)."""
+    rows = _rows(conn, "MATCH (t:Topic) RETURN t.slug AS slug, t.title AS title, t.question AS question, "
+                       "t.area AS area, t.arxiv_query AS arxiv_query, t.profile AS profile, t.benchmarks AS benchmarks")
+    if rows:
+        return rows[0]
+    from .topic import GSM8K_DEMO
+    return {k: GSM8K_DEMO[k] for k in ("slug", "title", "question", "area", "arxiv_query", "profile")}
+
+
+def main_metric(conn, dataset: str) -> str | None:
+    """The metric with the most results on a benchmark."""
+    rows = _rows(conn, """
+        MATCH (r:Result)-[:ON_DATASET]->(:Dataset {name: $dataset}), (r)-[:MEASURED_BY]->(x:Metric)
+        RETURN x.name AS metric, count(r) AS n ORDER BY n DESC LIMIT 1""", dataset=dataset)
+    return rows[0]["metric"] if rows else None
+
+
+def best(conn, dataset: str, metric: str | None = None, limit: int = 10) -> list[dict]:
+    """Highest reported numbers on one benchmark, with the paper that reports each.
+    With no metric, the benchmark's most used metric."""
+    metric = metric or main_metric(conn, dataset)
     return _rows(conn, """
         MATCH (p:Paper)-[:REPORTS]->(r:Result)-[:ON_DATASET]->(:Dataset {name: $dataset})
         MATCH (r)-[:MEASURED_BY]->(:Metric {name: $metric}), (r)-[:OF_METHOD]->(m:Method)
-        RETURN m.name AS method, r.value AS value, p.id AS paper, p.title AS title
+        RETURN m.name AS method, $metric AS metric, r.value AS value, p.id AS paper, p.title AS title
         ORDER BY r.value DESC LIMIT $limit""", dataset=dataset, metric=metric, limit=limit)
 
 
