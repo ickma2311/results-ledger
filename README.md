@@ -77,9 +77,13 @@ python -m ledger evidence llama-2-7b --dataset GSM8K
 python -m ledger beats metamath llama-2 GSM8K
 python -m ledger origin metamath GSM8K
 python -m ledger.web.server           # http://localhost:8000
+
+# 5. ask in plain words (Claude Sonnet 5.5 calls the queries above as tools)
+python -m ledger.agent "Which GSM8K numbers for Llama-2-7B disagree, and why?"
 ```
 
-Steps 3 and 4 need no network and no key.
+Steps 3 and 4 need no network and no key. One process at a time opens `data/ledger.rl`: stop the web server
+before you run the command line on the same store.
 
 ## Trust rules
 
@@ -87,6 +91,8 @@ Steps 3 and 4 need no network and no key.
   are kept in `results_raw.jsonl` with `in_source: false` and do not enter the graph.
 - **Plain-code names:** model, benchmark, metric and setup keys come from rules in `ledger/normalize.py`, not
   from the model, so you can read why two rows count as the same thing.
+- **Number gate at answer:** every number in an agent answer must appear in a tool result of that run;
+  the agent lists any number that does not.
 - **Spend log:** every Claude call goes to `data/spend.jsonl` with its token counts and cost.
 
 ## Tests
