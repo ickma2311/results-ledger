@@ -53,7 +53,34 @@ The questions are about connections, not rows:
 - *What does the paper that proposes a method say, and what do the papers that cite it say?*
   `(Paper)-[:PROPOSES]->(Method)<-[:OF_METHOD]-(Result)`
 
-## Run it
+## Quick start (use the graph in the repo)
+
+`data/ledger.rl` is in git, so you can browse and ask without new extraction. Steps 2 and 3 need no key.
+
+```bash
+# 1. get the code and install it (Python 3.10 or later)
+git clone https://github.com/ickma2311/results-ledger.git
+cd results-ledger
+python3 -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+
+# 2. web page: open http://localhost:8000, stop with Ctrl+C
+python -m ledger.web.server
+
+# 3. command line
+python -m ledger stats
+python -m ledger conflicts --kind unexplained
+python -m ledger best GSM8K
+python -m ledger evidence llama-2-7b --dataset GSM8K
+
+# 4. ask in plain words (needs an Anthropic API key; Claude Sonnet 5.5)
+export Claude_API_KEY=...            # or ANTHROPIC_API_KEY
+python -m ledger.agent "Which GSM8K numbers for Llama-2-7B disagree, and why?"
+```
+
+One process at a time opens `data/ledger.rl`: stop the web page before you run steps 3 or 4.
+
+## Run the full pipeline (new papers or a new extraction)
 
 ```bash
 python -m venv .venv && .venv/bin/pip install -r requirements.txt
@@ -84,6 +111,20 @@ python -m ledger.agent "Which GSM8K numbers for Llama-2-7B disagree, and why?"
 
 Steps 3 and 4 need no network and no key. One process at a time opens `data/ledger.rl`: stop the web server
 before you run the command line on the same store.
+
+## Check the extraction with a second model
+
+`LEDGER_EXTRACT_MODEL` makes `ledger.extract` use another model and write its own files, so the Haiku rows stay
+as they are:
+
+```bash
+LEDGER_EXTRACT_MODEL=claude-opus-5-5 python -m ledger.extract submit --ids data/opus_sample_ids.txt
+LEDGER_EXTRACT_MODEL=claude-opus-5-5 python -m ledger.extract collect      # -> data/results_raw.opus.jsonl
+python -m ledger.compare_extract --other data/results_raw.opus.jsonl        # cells, fields, graph keys, conflicts
+```
+
+On 40 papers (2026-12-06), every Haiku number was in its table, and 97 % of the graph keys that both models have
+got the same value from Opus 5.5.
 
 ## Trust rules
 
