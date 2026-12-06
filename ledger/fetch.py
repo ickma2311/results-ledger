@@ -1,8 +1,10 @@
-"""Fetch arXiv papers for one benchmark area and cut out their result tables.
+"""Fetch arXiv papers for one topic and cut out their result tables.
 
-Step 1 of the pipeline. Needs network access to export.arxiv.org and arxiv.org.
+Step 1 of the pipeline. Needs network access to export.arxiv.org and arxiv.org. The arXiv query and the
+benchmark names come from the topic (topic.json in the data folder); --query overrides the query.
 
-    python -m ledger.fetch --query 'abs:GSM8K' --max 320
+    python -m ledger.fetch --max 320                              # the topic's own query
+    LEDGER_DATA=topics/long-context python -m ledger.fetch --max 60
 
 Writes:
     data/raw/<arxiv_id>.tar        the LaTeX source (not in git)
@@ -22,7 +24,8 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-from .paths import DATA, RAW
+from . import topic as T
+from .paths import DATA
 
 API = "https://export.arxiv.org/api/query"
 EPRINT = "https://arxiv.org/e-print/{id}"
@@ -30,8 +33,8 @@ ATOM = "{http://www.w3.org/2005/Atom}"
 ARXIV_NS = "{http://arxiv.org/schemas/atom}"
 UA = "results-ledger/0.1 (research tool)"
 
-# Tables are kept only when they mention a benchmark of this area.
-KEYWORDS = re.compile(r"gsm[\s\-_]?8k|\bmath\b|math[\s\-_]?500|svamp|asdiv|aqua|mawps|minerva", re.I)
+# A result table holds numbers such as 56.8 or 0.71. With no benchmark names, a table needs at least 3 of them.
+DECIMAL = re.compile(r"(?<![\w.])\d{1,3}\.\d{1,3}(?![\w.])")
 TABLE_ENV = re.compile(r"\\begin\{(table\*?|sidewaystable\*?|wraptable)\}(.*?)\\end\{\1\}", re.S)
 TABULAR_ENV = re.compile(r"\\begin\{(tabular[x*]?|tabularx|longtable)\}(.*?)\\end\{\1\}", re.S)
 CAPTION = re.compile(r"\\caption\{((?:[^{}]|\{[^{}]*\})*)\}", re.S)
@@ -112,8 +115,8 @@ def _strip_comments(tex: str) -> str:
     return re.sub(r"(?<!\\)%.*", "", tex)
 
 
-def tables_from_tex(files: dict[str, str]) -> list[dict]:
-    """Cut out the tables that mention a benchmark of the area."""
+def tables_from_tex(files: dict[str, str], keywords: re.Pattern | None = None) -> list[dict]:
+    """Cut out the tables that mention a benchmark of the topic (any table with numbers when keywords is None)."""
     tables: list[dict] = []
     seen: set[str] = set()
     for name, raw in sorted(files.items()):
@@ -124,8 +127,10 @@ def tables_from_tex(files: dict[str, str]) -> list[dict]:
         if not blocks:  # some papers put a bare tabular in a figure or a minipage
             blocks = [m.group(0) for m in TABULAR_ENV.finditer(tex)]
         for b in blocks:
-            if not KEYWORDS.search(b):
+            if keywords is not None and not keywords.search(b):
                 continue
+            if keywords is None and len(DECIMAL.findall(b)) < 3:
+                continue  # no result numbers
             body = re.sub(r"[ \t]+", " ", b).strip()
             key = body[:300]
             if key in seen:
@@ -161,28 +166,36 @@ def cited_ids(files: dict[str, str], self_id: str) -> list[str]:
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--query", default="abs:GSM8K")
+    ap.add_argument("--query", help="arXiv search query; default: the topic's arxiv_query")
     ap.add_argument("--max", type=int, default=320)
-    ap.add_argument("--since", default="20230101", help="first submission day, YYYYMMDD")
+    ap.add_argument("--since", help="first submission day, YYYYMMDD; default: the topic's since")
     ap.add_argument("--out", default=str(DATA / "papers.jsonl"))
     args = ap.parse_args()
+    run(args.query, args.max, args.since, Path(args.out))
 
-    RAW.mkdir(parents=True, exist_ok=True)
-    out = Path(args.out)
+
+def run(query: str | None, max_papers: int, since: str | None, out: Path) -> dict:
+    topic = T.load(out.parent)
+    query = query or topic["arxiv_query"]
+    since = since or topic.get("since", "20230101")
+    keywords = T.table_keywords(topic)
+
+    raw = out.parent / "raw"
+    raw.mkdir(parents=True, exist_ok=True)
     done = {}
     if out.exists():
         for line in out.read_text().splitlines():
             p = json.loads(line)
             done[p["arxiv_id"]] = p
 
-    meta = search(args.query, args.max, args.since)
-    print(f"search: {len(meta)} papers for {args.query!r}")
+    meta = search(query, max_papers, since)
+    print(f"search: {len(meta)} papers for {query!r}")
     n_tables = n_ok = 0
     with out.open("a") as fh:
         for i, m in enumerate(meta, 1):
             if m["arxiv_id"] in done:
                 continue
-            tar = RAW / f"{m['arxiv_id']}.tar"
+            tar = raw / f"{m['arxiv_id']}.tar"
             try:
                 if not tar.exists():
                     tar.write_bytes(_get(EPRINT.format(id=m["version"])))
@@ -191,7 +204,7 @@ def main() -> None:
             except Exception as e:  # noqa: BLE001
                 print(f"[{i}] {m['arxiv_id']}: source failed: {e}")
                 files = {}
-            m["tables"] = tables_from_tex(files)
+            m["tables"] = tables_from_tex(files, keywords)
             m["cites"] = cited_ids(files, m["arxiv_id"])
             m["source"] = "latex" if files else "none"
             fh.write(json.dumps(m) + "\n")
@@ -201,6 +214,7 @@ def main() -> None:
             n_ok += bool(m["tables"])
             print(f"[{i}/{len(meta)}] {m['arxiv_id']} tables={len(m['tables'])} cites={len(m['cites'])}")
     print(f"done: {n_ok} new papers with tables, {n_tables} tables")
+    return {"found": len(meta), "with_tables": n_ok, "tables": n_tables}
 
 
 if __name__ == "__main__":

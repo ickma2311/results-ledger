@@ -1,10 +1,40 @@
 """Rule-based names: one key for each model, benchmark, metric and setup.
 
 No LLM here: the rules are plain code, so a judge can read why two rows count as the same thing.
+
+Two profiles (set by `configure(topic)`; topic.json in the data folder):
+    general   any benchmark. A benchmark matches the topic's names and aliases (punctuation and case do not count);
+              metrics keep their own names (F1 stays F1, nDCG@10 stays nDCG@10), with a few plain synonyms.
+    math      the GSM8K demo: the rules below that name math benchmarks and math models, and all top-1 scores
+              (accuracy, exact match, solve rate, pass@1) count as one measure.
 """
 from __future__ import annotations
 
 import re
+
+_PROFILE = "math"
+_ALIASES: dict[str, str] = {}   # squashed name -> canonical benchmark (general profile)
+_ACCEPT_OTHER = False
+
+
+def _squash(s: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "", (s or "").lower())
+
+
+def configure(topic: dict) -> None:
+    """Use the rules of this topic. The default (no call) is the math profile of the GSM8K demo."""
+    global _PROFILE, _ALIASES, _ACCEPT_OTHER
+    _PROFILE = topic.get("profile", "general")
+    _ACCEPT_OTHER = bool(topic.get("accept_other_benchmarks"))
+    _ALIASES = {}
+    for b in topic.get("benchmarks", []):
+        for n in [b["name"], *b.get("aliases", [])]:
+            if n.isascii() and _squash(n):  # '∞Bench' would squash to 'bench' and match too much
+                _ALIASES.setdefault(_squash(n), b["name"])
+
+
+def profile() -> str:
+    return _PROFILE
 
 # ---- benchmarks -------------------------------------------------------------------------------
 DATASETS = [
@@ -34,18 +64,62 @@ DATASETS = [
 _DS_TAIL = re.compile(r"\s*(\(.*\)|\btest\b|\bset\b|\bacc(uracy)?\b|\d+[\s\-]?shot|zero[\s\-]?shot|few[\s\-]?shot|[%*\u2020\u2021])\s*$")
 
 
-def dataset(name: str) -> str | None:
-    """The canonical benchmark, or None. The whole name must match: 'Ko-GSM8K', 'GSM8K-SEM' and
-    'MATH Number Theory' are other benchmarks (a translation, a changed copy, a subset) and are dropped."""
+def _strip_tails(name: str) -> str:
     n = (name or "").strip().lower()
     prev = None
     while n != prev:  # strip tails one at a time
         prev, n = n, _DS_TAIL.sub("", n).strip()
+    return n
+
+
+def dataset(name: str) -> str | None:
+    """The canonical benchmark, or None. The whole name must match: 'Ko-GSM8K', 'GSM8K-SEM' and
+    'MATH Number Theory' are other benchmarks (a translation, a changed copy, a subset) and are dropped."""
+    n = _strip_tails(name)
+    if _PROFILE != "math":
+        return _general_dataset(name, n)
     for pat, canon in DATASETS:
         m = re.search(pat, n)
         if m and m.start() == 0 and m.end() == len(n):
             return canon
     return None  # outside the area: dropped
+
+
+# General profile: tails that do not change the benchmark. A tail with a number in it ('128k', 'v2', 'hard')
+# names a variant or a setting, so it stays in the name: 'RULER (128k)' -> 'RULER 128k', not 'RULER'.
+_DS_TAIL_GENERAL = re.compile(
+    r"\s*(\((test|dev|val|validation|acc(uracy)?|em|f1|%|avg\.?|full)\)|\btest\b|\bset\b|\bacc(uracy)?\b|"
+    r"\d+[\s\-]?shot|zero[\s\-]?shot|few[\s\-]?shot|[%*\u2020\u2021])\s*$", re.I)
+
+
+def is_benchmark_name(name: str) -> bool:
+    """True when the text names a known benchmark (the math list, or the topic's own list). Used to find
+    transposed tables, where the row label is a benchmark. Benchmarks taken by accept_other_benchmarks do not count."""
+    global _ACCEPT_OTHER
+    keep, _ACCEPT_OTHER = _ACCEPT_OTHER, False
+    try:
+        return dataset(name) is not None
+    finally:
+        _ACCEPT_OTHER = keep
+
+
+def _general_dataset(raw: str, stripped: str) -> str | None:
+    n = (raw or "").strip()
+    prev = None
+    while n != prev:
+        prev, n = n, _DS_TAIL_GENERAL.sub("", n).strip()
+    sq = _squash(n)
+    if not sq:
+        return None
+    if sq in _ALIASES:
+        return _ALIASES[sq]
+    # 'NIAH 4k' -> 'Needle in a Haystack 4k': a listed benchmark plus a variant
+    for alias in sorted(_ALIASES, key=len, reverse=True):
+        if len(alias) >= 3 and sq.startswith(alias):
+            return f"{_ALIASES[alias]} {sq[len(alias):]}"
+    if _ACCEPT_OTHER:
+        return re.sub(r"\s+", " ", n)[:60]  # a benchmark the plan did not list: keep the name as written
+    return None
 
 
 # ---- metrics ----------------------------------------------------------------------------------
@@ -59,11 +133,54 @@ NOT_ACCURACY = re.compile(
     r"output[\s\-_.]*acc|json|valid|pars(e|ing|able)|format|\bece\b|brier|calibrat|auroc|\bauc\b", re.I)
 
 
+# General profile: plain synonyms of one metric. Everything else keeps its own name.
+METRIC_SYNONYMS = [
+    (r"^(acc|acc\.|accuracy|top[\s\-]?1([\s\-]?acc(uracy)?)?)$", "accuracy"),
+    (r"^(em|exact[\s\-_]?match(es)?|exact)$", "exact-match"),
+    (r"^(f1|f[\s\-_]?1[\s\-_]?score|f[\s\-_]?score|f1[\s\-_]?\(?%?\)?)$", "f1"),
+    (r"^(macro[\s\-_]?f1|f1[\s\-_]?macro)$", "macro-f1"),
+    (r"^(micro[\s\-_]?f1|f1[\s\-_]?micro)$", "micro-f1"),
+    (r"^(rouge[\s\-_]?l|rougel|r[\s\-_]?l)$", "rouge-l"),
+    (r"^(rouge[\s\-_]?1|r[\s\-_]?1)$", "rouge-1"), (r"^(rouge[\s\-_]?2|r[\s\-_]?2)$", "rouge-2"),
+    (r"^bleu([\s\-_]?4)?$", "bleu"),
+    (r"^(ndcg)[\s\-_]?@?[\s\-_]?(\d+)$", r"ndcg@\2"), (r"^(recall|r)[\s\-_]?@[\s\-_]?(\d+)$", r"recall@\2"),
+    (r"^(precision|p)[\s\-_]?@[\s\-_]?(\d+)$", r"precision@\2"), (r"^(mrr)[\s\-_]?@?[\s\-_]?(\d*)$", r"mrr@\2"),
+    (r"^(hit|hits)[\s\-_]?@[\s\-_]?(\d+)$", r"hits@\2"),
+    (r"^(win[\s\-_]?rate|wr)$", "win-rate"), (r"^(lc[\s\-_]?win[\s\-_]?rate|lc[\s\-_]?wr)$", "lc-win-rate"),
+    (r"^(success[\s\-_]?rate|sr|success)$", "success-rate"),
+    (r"^((avg\.?|average|mean)[\s\-_]?acc(uracy)?|acc(uracy)?[\s\-_]?(avg\.?|average|mean))$", "accuracy"),
+    # A plain score with no name is the benchmark's own score; an average over its parts is the same number.
+    (r"^(score|scores|overall|total|avg\.?|average|mean|(avg\.?|average|mean|overall)[\s\-_]?(score|perf(ormance)?)|"
+     r"score[\s\-_]?(avg\.?|average|mean))$", "score"),
+]
+_METRIC_TAIL = re.compile(r"\s*(\(.*?\)|%|\u2191|\u2193|\^?\{?\\?(uparrow|downarrow)\}?|\$|\bscore\b(?=.)|[*\u2020\u2021])\s*$", re.I)
+
+
+def _general_metric(name: str, sampling: str | None) -> str:
+    n = (name or "").strip().lower()
+    prev = None
+    while n != prev:
+        prev, n = n, _METRIC_TAIL.sub("", n).strip()
+    m = re.search(r"pass\s*@\s*(\d+)", n)
+    if m:
+        return f"pass@{m.group(1)}"
+    m = re.search(r"maj\s*@?\s*(\d+)", f"{n} {(sampling or '').lower()}")
+    if m:
+        return f"maj@{m.group(1)}"
+    for pat, canon in METRIC_SYNONYMS:
+        mm = re.match(pat, n)
+        if mm:
+            return mm.expand(canon).rstrip("@") if "\\" in canon else canon
+    return re.sub(r"[^a-z0-9@.+]+", "-", n).strip("-")[:40] or "score"
+
+
 def metric(name: str, sampling: str | None) -> str | None:
-    """A top-1 or sampling score key, or None for a number that is not a score (a drop, a rate of errors, tokens)
+    """A score key, or None for a number that is not a score (a drop, a rate of errors, tokens)
     or a score of something other than the answer (output format, calibration)."""
     if NOT_A_SCORE.search(name or "") or NOT_ACCURACY.search(name or ""):
         return None
+    if _PROFILE != "math":
+        return _general_metric(name, sampling)
     n = f"{name or ''} {sampling or ''}".lower()
     m = re.search(r"maj\s*@?\s*(\d+)|majority\D*(\d+)", n)
     if m:
@@ -149,7 +266,7 @@ def model(text: str | None) -> str | None:
     if not text:
         return None
     t = text.lower().replace("_", " ")
-    for pat, canon in DERIVED:
+    for pat, canon in (DERIVED if _PROFILE == "math" else []):
         m = re.search(pat, t)
         if m:
             # 'Mistral-MetaMath-7B' -> 'metamath@mistral-7b': the same recipe on two base models is two systems
@@ -188,7 +305,7 @@ def system(row: dict, proposed_method: str | None) -> tuple[str, str | None, str
         key = _slug(name) + (f"@{base}" if base else "")
         return key, base, f"{name}" + (f" ({base})" if base else "")
     derived = model(row.get("row_label")) if model(row.get("row_label")) != base else None
-    if derived and any(re.search(p, derived) for p, _ in DERIVED):
+    if derived and _PROFILE == "math" and any(re.search(p, derived) for p, _ in DERIVED):
         return derived, base, derived
     if is_prompt_style(tech) and base:
         return base, base, base
@@ -209,6 +326,7 @@ def setup(row: dict) -> tuple[str, dict]:
     style = tech.lower() if tech and is_prompt_style(tech) else None
     tool = row.get("tool_use")
     sampling = (row.get("sampling") or "").lower() or None
+    setting = re.sub(r"\s+", " ", (row.get("setting") or "").strip().lower()) or None
     parts = [
         f"{shots}-shot" if shots is not None else "shots?",
         "CoT" if cot else ("no-CoT" if cot is False else "CoT?"),
@@ -217,7 +335,10 @@ def setup(row: dict) -> tuple[str, dict]:
     ]
     if style and style not in ("cot", "few-shot", "zero-shot", "chain-of-thought", "greedy", "standard"):
         parts.append(style)
-    return " · ".join(parts), {"shots": shots, "cot": cot, "sampling": sampling, "tool_use": tool, "style": style}
+    if setting:
+        parts.append(setting)
+    return " · ".join(parts), {"shots": shots, "cot": cot, "sampling": sampling, "tool_use": tool, "style": style,
+                                "setting": setting}
 
 
 def scale_values(rows: list[dict]) -> None:

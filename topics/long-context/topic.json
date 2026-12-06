@@ -1,0 +1,61 @@
+{
+ "slug": "long-context",
+ "question": "long-context benchmarks for language models: which reported results disagree?",
+ "since": "20230101",
+ "profile": "general",
+ "title": "Long-context benchmarks for language models",
+ "area": "long-context understanding and retrieval of language models (RULER, LongBench, Needle in a Haystack and similar), reporting benchmark scores of models",
+ "arxiv_query": "abs:RULER OR abs:LongBench OR abs:\"needle in a haystack\" OR abs:\"InfiniteBench\"",
+ "benchmarks": [
+  {
+   "name": "RULER",
+   "aliases": [
+    "RULER benchmark",
+    "RULER (synthetic)"
+   ]
+  },
+  {
+   "name": "LongBench",
+   "aliases": [
+    "LongBench v1",
+    "Long Bench"
+   ]
+  },
+  {
+   "name": "Needle in a Haystack",
+   "aliases": [
+    "NIAH",
+    "needle-in-a-haystack",
+    "Needle-In-A-Haystack"
+   ]
+  },
+  {
+   "name": "InfiniteBench",
+   "aliases": [
+    "\u221eBench",
+    "Infinite-Bench"
+   ]
+  },
+  {
+   "name": "L-Eval",
+   "aliases": [
+    "LEval"
+   ]
+  },
+  {
+   "name": "LV-Eval",
+   "aliases": [
+    "LVEval"
+   ]
+  },
+  {
+   "name": "HELMET",
+   "aliases": []
+  },
+  {
+   "name": "Loong",
+   "aliases": []
+  }
+ ],
+ "accept_other_benchmarks": true
+}

@@ -5,9 +5,9 @@ import json
 import os
 import time
 
-from .paths import DATA
+from .paths import SPEND_LOG
 
-LOG = DATA / "spend.jsonl"
+LOG = SPEND_LOG
 CAP_USD = float(os.environ.get("LEDGER_CAP_USD", "9.50"))  # project budget is 10 USD; keep a margin
 
 # USD per 1M tokens (Anthropic list prices, 2026-11). Batch requests cost half.

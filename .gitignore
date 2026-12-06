@@ -5,3 +5,6 @@ __pycache__/
 .venv/
 data/batch_state.json
 data/batch_state*.json
+topics/*/raw/
+topics/*/batch_state*.json
+topics/*/*.tmp.rl
