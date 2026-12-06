@@ -1,0 +1,86 @@
+"""Read-only questions to the Relate store. No network, no API key.
+
+Each function returns a list of plain dicts, so the CLI, the web page and the agent share one code path.
+"""
+from __future__ import annotations
+
+import relate
+
+from .paths import STORE
+
+
+def connect(store=None):
+    return relate.connect(str(store or STORE))
+
+
+def _rows(conn, q: str, **params) -> list[dict]:
+    return [dict(r) for r in conn.execute(q, params)]
+
+
+def stats(conn) -> list[dict]:
+    out = []
+    for label in ["Paper", "Result", "Method", "Dataset", "Metric", "Table", "Setup"]:
+        out.append({"what": label, "n": conn.execute(f"MATCH (x:{label}) RETURN count(x) AS n").single()["n"]})
+    for rel in ["REPORTS", "CITES", "AGREES_WITH", "DISAGREES_WITH", "PROPOSES", "BASED_ON"]:
+        out.append({"what": rel, "n": conn.execute(f"MATCH ()-[e:{rel}]->() RETURN count(e) AS n").single()["n"]})
+    return out
+
+
+def conflicts(conn, dataset: str | None = None, kind: str | None = None, limit: int = 20) -> list[dict]:
+    """Pairs of papers that report different numbers for the same method, benchmark and metric."""
+    return _rows(conn, """
+        MATCH (pa:Paper)-[:REPORTS]->(a:Result)-[d:DISAGREES_WITH]->(b:Result)<-[:REPORTS]-(pb:Paper)
+        MATCH (a)-[:OF_METHOD]->(m:Method), (a)-[:ON_DATASET]->(ds:Dataset), (a)-[:MEASURED_BY]->(x:Metric)
+        WHERE ($dataset IS NULL OR ds.name = $dataset) AND ($kind IS NULL OR d.kind = $kind)
+        RETURN m.name AS method, ds.name AS dataset, x.name AS metric,
+               a.value AS high, pa.id AS high_paper, b.value AS low, pb.id AS low_paper,
+               d.gap AS gap, d.kind AS kind, d.explained_by AS explained_by
+        ORDER BY d.gap DESC LIMIT $limit""", dataset=dataset, kind=kind, limit=limit)
+
+
+def best(conn, dataset: str, metric: str = "accuracy", limit: int = 10) -> list[dict]:
+    """Highest reported numbers on one benchmark, with the paper that reports each."""
+    return _rows(conn, """
+        MATCH (p:Paper)-[:REPORTS]->(r:Result)-[:ON_DATASET]->(:Dataset {name: $dataset})
+        MATCH (r)-[:MEASURED_BY]->(:Metric {name: $metric}), (r)-[:OF_METHOD]->(m:Method)
+        RETURN m.name AS method, r.value AS value, p.id AS paper, p.title AS title
+        ORDER BY r.value DESC LIMIT $limit""", dataset=dataset, metric=metric, limit=limit)
+
+
+def evidence(conn, method: str, dataset: str | None = None) -> list[dict]:
+    """Every reported number for a method (key or name part), with paper, table and setup."""
+    return _rows(conn, """
+        MATCH (p:Paper)-[:REPORTS]->(r:Result)-[:OF_METHOD]->(m:Method)
+        WHERE toLower(m.key) CONTAINS toLower($method) OR toLower(m.name) CONTAINS toLower($method)
+        MATCH (r)-[:ON_DATASET]->(ds:Dataset), (r)-[:MEASURED_BY]->(x:Metric), (r)-[:UNDER]->(s:Setup),
+              (r)-[:FROM_TABLE]->(t:Table)
+        WHERE $dataset IS NULL OR ds.name = $dataset
+        RETURN m.name AS method, ds.name AS dataset, x.name AS metric, r.value AS value, p.id AS paper,
+               t.n AS table_n, s.shots AS shots, s.cot AS cot, s.sampling AS sampling, s.tool_use AS tool_use
+        ORDER BY ds.name, x.name, r.value DESC""", method=method, dataset=dataset)
+
+
+def beats(conn, a: str, b: str, dataset: str) -> list[dict]:
+    """Papers that report both methods on the benchmark in the same table: a head-to-head with one setup."""
+    return _rows(conn, """
+        MATCH (t:Table)<-[:FROM_TABLE]-(ra:Result)-[:OF_METHOD]->(ma:Method),
+              (t)<-[:FROM_TABLE]-(rb:Result)-[:OF_METHOD]->(mb:Method),
+              (ra)-[:ON_DATASET]->(d:Dataset {name: $dataset}), (rb)-[:ON_DATASET]->(d),
+              (ra)-[:MEASURED_BY]->(x:Metric), (rb)-[:MEASURED_BY]->(x)
+        WHERE toLower(ma.key) CONTAINS toLower($a) AND toLower(mb.key) CONTAINS toLower($b) AND ma <> mb
+        RETURN t.paper_id AS paper, t.n AS table_n, x.name AS metric, ma.name AS method_a, ra.value AS a,
+               mb.name AS method_b, rb.value AS b, round((ra.value - rb.value) * 100) / 100.0 AS diff
+        ORDER BY paper""", a=a, b=b, dataset=dataset)
+
+
+def origin(conn, method: str, dataset: str) -> list[dict]:
+    """The paper that proposes the method, its own number, and the numbers other papers give for it."""
+    return _rows(conn, """
+        MATCH (src:Paper)-[:PROPOSES]->(m:Method)
+        WHERE toLower(m.key) CONTAINS toLower($method)
+        MATCH (src)-[:REPORTS]->(own:Result)-[:OF_METHOD]->(m), (own)-[:ON_DATASET]->(:Dataset {name: $dataset})
+        OPTIONAL MATCH (other:Paper)-[:REPORTS]->(r:Result)-[:OF_METHOD]->(m)
+        WHERE other <> src AND (r)-[:ON_DATASET]->(:Dataset {name: $dataset})
+        RETURN m.name AS method, src.id AS origin_paper, own.value AS origin_value,
+               other.id AS other_paper, r.value AS other_value,
+               EXISTS { (other)-[:CITES]->(src) } AS cites_origin""", method=method, dataset=dataset)
