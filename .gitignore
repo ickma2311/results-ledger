@@ -4,3 +4,4 @@ __pycache__/
 *.pyc
 .venv/
 data/batch_state.json
+data/batch_state*.json

@@ -25,10 +25,12 @@ from anthropic.types.messages.batch_create_params import Request
 from . import spend
 from .paths import DATA
 
-MODEL = "claude-haiku-5-5"
+MODEL = os.environ.get("LEDGER_EXTRACT_MODEL", "claude-haiku-5-5")
+# A second model writes to its own files, so the Haiku rows stay as they are (e.g. results_raw.opus.jsonl).
+_TAG = "" if MODEL == "claude-haiku-5-5" else "." + MODEL.split("-")[1]
 PAPERS = DATA / "papers.jsonl"
-OUT = DATA / "results_raw.jsonl"
-BATCH_STATE = DATA / "batch_state.json"
+OUT = DATA / f"results_raw{_TAG}.jsonl"
+BATCH_STATE = DATA / f"batch_state{_TAG}.json"
 MAX_TOKENS = int(os.environ.get("LEDGER_MAX_TOKENS", "16000"))  # 32000 for the retry of long papers
 
 S = {"type": "string"}
@@ -150,8 +152,11 @@ def estimate_usd(papers: list[dict]) -> float:
     return spend.cost(MODEL, {"input_tokens": in_tok, "output_tokens": out_tok}, batch=True)
 
 
-def cmd_submit(limit: int | None) -> None:
+def cmd_submit(limit: int | None, ids: list[str] | None = None) -> None:
     todo = [p for p in _papers() if p["tables"] and p["arxiv_id"] not in _done_ids()]
+    if ids:
+        want = set(ids)
+        todo = [p for p in todo if p["arxiv_id"] in want]
     if limit:
         todo = todo[:limit]
     est = estimate_usd(todo)
@@ -216,13 +221,15 @@ def main() -> None:
     sub = ap.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("submit")
     s.add_argument("--limit", type=int)
+    s.add_argument("--ids", help="file with one arXiv id per line: send only these papers")
     sub.add_parser("collect")
     o = sub.add_parser("one")
     o.add_argument("arxiv_id")
     sub.add_parser("estimate")
     a = ap.parse_args()
     if a.cmd == "submit":
-        cmd_submit(a.limit)
+        ids = [l.strip() for l in open(a.ids) if l.strip()] if a.ids else None
+        cmd_submit(a.limit, ids)
     elif a.cmd == "collect":
         cmd_collect()
     elif a.cmd == "one":

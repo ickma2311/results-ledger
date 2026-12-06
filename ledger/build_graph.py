@@ -38,9 +38,11 @@ GAP_ABS = 1.0   # points on the percent scale
 GAP_REL = 0.03  # 3 percent of the larger number
 
 
-def load_rows() -> tuple[list[dict], list[dict]]:
+def load_rows(extracted: list[dict] | None = None) -> tuple[list[dict], list[dict]]:
+    """Graph rows from the extracted tables; `extracted` replaces data/results_raw.jsonl (for model checks)."""
     papers = {json.loads(l)["arxiv_id"]: json.loads(l) for l in (DATA / "papers.jsonl").read_text().splitlines() if l.strip()}
-    extracted = [json.loads(l) for l in (DATA / "results_raw.jsonl").read_text().splitlines() if l.strip()]
+    if extracted is None:
+        extracted = [json.loads(l) for l in (DATA / "results_raw.jsonl").read_text().splitlines() if l.strip()]
     results: list[dict] = []
     seen_papers = set()
     for e in extracted:
