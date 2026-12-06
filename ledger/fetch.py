@@ -196,6 +196,7 @@ def main() -> None:
             m["source"] = "latex" if files else "none"
             fh.write(json.dumps(m) + "\n")
             fh.flush()
+            done[m["arxiv_id"]] = m  # the search can return one paper twice
             n_tables += len(m["tables"])
             n_ok += bool(m["tables"])
             print(f"[{i}/{len(meta)}] {m['arxiv_id']} tables={len(m['tables'])} cites={len(m['cites'])}")

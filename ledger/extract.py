@@ -96,7 +96,13 @@ def _params(p: dict) -> dict:
 
 
 def _papers() -> list[dict]:
-    return [json.loads(l) for l in PAPERS.read_text().splitlines() if l.strip()]
+    """One entry per arXiv id (a batch refuses two requests with the same custom_id)."""
+    out: dict[str, dict] = {}
+    for line in PAPERS.read_text().splitlines():
+        if line.strip():
+            p = json.loads(line)
+            out.setdefault(p["arxiv_id"], p)
+    return list(out.values())
 
 
 def _done_ids() -> set[str]:
