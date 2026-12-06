@@ -48,7 +48,7 @@
       <select id="ds"><option value="">All benchmarks</option></select>
       <select id="kind">
         <option value="">All kinds</option>
-        <option value="unexplained">Unexplained</option>
+        <option value="unexplained" selected>Unexplained</option>
         <option value="unclear">Unclear</option>
         <option value="explained">Explained by setup</option>
       </select>
@@ -107,7 +107,23 @@ async function show(r) {
   $("#gtitle").textContent = `Evidence graph: ${r.method} on ${r.dataset}`;
   $("#detail").innerHTML = `<b>Why the numbers can differ:</b> ${esc(r.explained_by)}`;
   const g = await get("/api/graph", {method: r.method_key, dataset: r.dataset});
-  draw(g);
+  const nPapers = g.nodes.filter(n => n.kind === "paper").length;
+  const pair = focus(g, [r.high_paper, r.low_paper]);
+  draw(pair);
+  if (nPapers > 2) {
+    const a = document.createElement("a");
+    a.href = "#"; a.textContent = ` Show all ${nPapers} papers for ${r.method} on ${r.dataset}.`;
+    a.onclick = e => { e.preventDefault(); a.remove(); draw(g); };
+    $("#detail").appendChild(a);
+  }
+}
+
+// The two papers of one conflict, their results for this model and benchmark, and the links between them.
+function focus(g, papers) {
+  const keep = new Set(papers);
+  g.edges.forEach(e => { if (e.type === "REPORTS" && keep.has(e.source)) keep.add(e.target); });
+  return {...g, nodes: g.nodes.filter(n => keep.has(n.id)),
+          edges: g.edges.filter(e => keep.has(e.source) && keep.has(e.target))};
 }
 
 function draw(g) {
