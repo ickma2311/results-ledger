@@ -48,3 +48,22 @@ class FixtureTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AgentGateTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if not hasattr(FixtureTest, 'tmp'):
+            FixtureTest.setUpClass()
+
+    def test_number_gate(self):
+        from ledger.agent import numbers_not_in
+        ev = '[{"high": 52.2, "low": 40.3, "gap": 11.9}]'
+        self.assertEqual(numbers_not_in("Paper A says 52.2 and paper B says 40.3 (gap 11.9) in 2024.", ev), [])
+        self.assertEqual(numbers_not_in("The true value is 47.5.", ev), ["47.5"])
+
+    def test_tools_run_offline(self):
+        from ledger.agent import TOOLS, run_tool
+        conn = FixtureTest.conn
+        self.assertEqual(len(TOOLS), 6)
+        self.assertEqual(len(run_tool(conn, "conflicts", {"dataset": "GSM8K", "kind": None})), 1)
