@@ -1,5 +1,100 @@
 # Results Ledger
 
-A ledger of reported benchmark results from papers, with a conflict check. Built on Relate (embedded graph database) for the Relate by Neo4j hackathon.
+**A graph of the benchmark numbers that papers report, with a check for numbers that do not agree.**
 
-Work in progress.
+Papers copy each other's results tables. The same model on the same benchmark often shows up with
+different numbers in different papers: 8-shot in one, 0-shot in another, a typo, or a number copied from a
+preprint that changed later. Results Ledger reads the LaTeX tables of about 300 arXiv papers on math
+reasoning (GSM8K, MATH, SVAMP and others), stores every reported number as a node in a
+[Relate](https://github.com/relatedb/relate) graph, and links two numbers with `DISAGREES_WITH` when they
+should be the same and are not. Each conflict says which setup fields differ (shots, chain of thought,
+sampling, tool use), so you can see if the gap has a reason or not.
+
+Built for the Relate by Neo4j hackathon (2026).
+
+## Relate mode and data location
+
+- **Mode:** embedded, single file. `relate.connect("data/ledger.rl")` (`pip install relate-db`, 1.5.0). No server and no account.
+- **Persistent store:** `data/ledger.rl`. `python -m ledger.build_graph` writes it from the JSONL files, reads the
+  count back, and swaps it in only when the count matches.
+- **Inputs:** `data/papers.jsonl` (arXiv metadata, the cut-out result tables, cited arXiv ids) and
+  `data/results_raw.jsonl` (rows extracted from those tables). The LaTeX downloads stay in `data/raw/` and
+  are not in git.
+
+## Graph model
+
+```
+(:Paper {id, title, published, url, proposed_method})
+(:Method {key, name})        a base model ("llama-2-7b") or a named method on a base model
+(:Dataset {name})  (:Metric {name})  (:Setup {key, shots, cot, sampling, tool_use, style})
+(:Table {key, paper_id, n, label, caption})
+(:Result {id, value, raw_value, label, scaled, copied_from})
+
+(Paper)-[:REPORTS]->(Result)          (Paper)-[:CITES]->(Paper)
+(Paper)-[:PROPOSES]->(Method)         (Method)-[:BASED_ON]->(Method)
+(Result)-[:OF_METHOD]->(Method)       (Result)-[:ON_DATASET]->(Dataset)
+(Result)-[:MEASURED_BY]->(Metric)     (Result)-[:UNDER]->(Setup)
+(Result)-[:FROM_TABLE]->(Table)       (Table)-[:IN_PAPER]->(Paper)
+(Result)-[:AGREES_WITH]->(Result)                                 same number, other paper
+(Result)-[:DISAGREES_WITH {gap, kind, explained_by}]->(Result)    the conflict check
+```
+
+A conflict needs a gap of at least 1 point and at least 3 % of the larger number. `kind` is `explained`
+(a known setup field differs), `unclear` (a setup field is unknown on one side) or `unexplained` (same
+known setup, different number).
+
+## Why a graph
+
+The questions are about connections, not rows:
+
+- *Which numbers for Llama-2-7B on GSM8K disagree, and does the low paper cite the high one?*
+  `(Paper)-[:REPORTS]->(Result)-[:DISAGREES_WITH]->(Result)<-[:REPORTS]-(Paper)-[:CITES]->(Paper)`
+- *Does method A beat method B under the same setup?* Both results must hang off the same `(:Table)`.
+- *What does the paper that proposes a method say, and what do the papers that cite it say?*
+  `(Paper)-[:PROPOSES]->(Method)<-[:OF_METHOD]-(Result)`
+
+## Run it
+
+```bash
+python -m venv .venv && .venv/bin/pip install -r requirements.txt
+
+# 1. papers: arXiv search + LaTeX source + result tables (about 90 minutes for 320 papers, 3 s between calls)
+python -m ledger.fetch --query 'abs:GSM8K' --max 320
+
+# 2. results: Claude Haiku 5.5 reads each table (Message Batches, strict JSON schema)
+export Claude_API_KEY=...            # or ANTHROPIC_API_KEY
+python -m ledger.extract estimate    # cost before you spend; hard cap 9.50 USD in ledger/spend.py
+python -m ledger.extract submit && python -m ledger.extract collect
+
+# 3. graph
+python -m ledger.build_graph
+
+# 4. ask
+python -m ledger stats
+python -m ledger conflicts --dataset GSM8K --kind unexplained
+python -m ledger best GSM8K
+python -m ledger evidence llama-2-7b --dataset GSM8K
+python -m ledger beats metamath llama-2 GSM8K
+python -m ledger origin metamath GSM8K
+python -m ledger.web.server           # http://localhost:8000
+```
+
+Steps 3 and 4 need no network and no key.
+
+## Trust rules
+
+- **Number gate at ingest:** each extracted number must appear in the LaTeX of its own table. Rows that fail
+  are kept in `results_raw.jsonl` with `in_source: false` and do not enter the graph.
+- **Plain-code names:** model, benchmark, metric and setup keys come from rules in `ledger/normalize.py`, not
+  from the model, so you can read why two rows count as the same thing.
+- **Spend log:** every Claude call goes to `data/spend.jsonl` with its token counts and cost.
+
+## Tests
+
+```bash
+python -m unittest tests/test_fixture.py   # 2-paper fixture, builds a store and asks it
+```
+
+## License
+
+MIT. See `LICENSE`.
