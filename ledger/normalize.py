@@ -10,31 +10,56 @@ import re
 DATASETS = [
     (r"gsm[\s\-_]?hard", "GSM-Hard"),
     (r"gsm[\s\-_]?plus", "GSM-Plus"),
-    (r"gsm[\s\-_]?8k|^gsm$", "GSM8K"),
+    (r"gsm[\s\-_]?8k|gsm", "GSM8K"),
     (r"math[\s\-_]?500", "MATH-500"),
-    (r"^math$|^math\s*\(|competition\s*math|hendrycks|^math[\s\-_]?test", "MATH"),
+    (r"math|competition\s*math|hendrycks[\s\-_]?math", "MATH"),
     (r"svamp", "SVAMP"),
     (r"asdiv", "ASDiv"),
-    (r"aqua", "AQuA"),
+    (r"aqua([\s\-_]?rat)?", "AQuA"),
     (r"mawps", "MAWPS"),
-    (r"multiarith", "MultiArith"),
+    (r"multi[\s\-_]?arith", "MultiArith"),
     (r"tabmwp", "TabMWP"),
-    (r"minerva", "Minerva-Math"),
+    (r"minerva([\s\-_]?math)?", "Minerva-Math"),
+    (r"^gsm[\s\-_]?1k$", "GSM1k"),
+    (r"^gsm[\s\-_]?symbolic$", "GSM-Symbolic"),
+    (r"^aime[\s\-_]?(20)?24$", "AIME24"),
+    (r"^aime[\s\-_]?(20)?25$", "AIME25"),
+    (r"^amc[\s\-_]?(20)?23$", "AMC23"),
+    (r"^olympiad[\s\-_]?bench$", "OlympiadBench"),
+    (r"^mathqa$", "MathQA"),
 ]
 
 
+# Words that may follow a benchmark name and do not change it ("GSM8K (test)", "MATH 4-shot").
+_DS_TAIL = re.compile(r"\s*(\(.*\)|\btest\b|\bset\b|\bacc(uracy)?\b|\d+[\s\-]?shot|zero[\s\-]?shot|few[\s\-]?shot|[%*\u2020\u2021])\s*$")
+
+
 def dataset(name: str) -> str | None:
+    """The canonical benchmark, or None. The whole name must match: 'Ko-GSM8K', 'GSM8K-SEM' and
+    'MATH Number Theory' are other benchmarks (a translation, a changed copy, a subset) and are dropped."""
     n = (name or "").strip().lower()
+    prev = None
+    while n != prev:  # strip tails one at a time
+        prev, n = n, _DS_TAIL.sub("", n).strip()
     for pat, canon in DATASETS:
-        if re.search(pat, n):
+        m = re.search(pat, n)
+        if m and m.start() == 0 and m.end() == len(n):
             return canon
     return None  # outside the area: dropped
 
 
 # ---- metrics ----------------------------------------------------------------------------------
-def metric(name: str, sampling: str | None) -> str:
+NOT_A_SCORE = re.compile(
+    r"drop|delta|\u0394|change|gain|improv|diff|error|loss|ppl|perplex|token|length|len\b|time|latency|speed|"
+    r"cost|ratio|\bpdr\b|non[\s\-]?determinism|calls|steps|flops|memory|#|count|std|variance|rank", re.I)
+
+
+def metric(name: str, sampling: str | None) -> str | None:
+    """A top-1 or sampling score key, or None for a number that is not a score (a drop, a rate of errors, tokens)."""
+    if NOT_A_SCORE.search(name or ""):
+        return None
     n = f"{name or ''} {sampling or ''}".lower()
-    m = re.search(r"maj\s*@\s*(\d+)|majority\D*(\d+)", n)
+    m = re.search(r"maj\s*@?\s*(\d+)|majority\D*(\d+)", n)
     if m:
         return f"maj@{m.group(1) or m.group(2)}"
     m = re.search(r"pass\s*@\s*(\d+)", n)
@@ -59,21 +84,31 @@ FAMILIES = [
     (r"code[\s\-]?davinci[\s\-]?002", "code-davinci-002"),
     (r"o1[\s\-]?mini", "o1-mini"), (r"o1[\s\-]?preview", "o1-preview"), (r"\bo3[\s\-]?mini", "o3-mini"),
     (r"claude[\s\-]?3\.5[\s\-]?sonnet", "claude-3.5-sonnet"), (r"claude[\s\-]?3[\s\-]?opus", "claude-3-opus"),
+    (r"claude[\s\-]?(opus|sonnet|haiku)[\s\-]?(\d(\.\d)?)", r"claude-\1-\2"), (r"claude[\s\-]?3\.7[\s\-]?sonnet", "claude-3.7-sonnet"),
     (r"claude[\s\-]?2", "claude-2"), (r"claude[\s\-]?instant", "claude-instant"),
     (r"gemini[\s\-]?1\.5[\s\-]?pro", "gemini-1.5-pro"), (r"gemini[\s\-]?(1\.0[\s\-]?)?pro", "gemini-pro"),
     (r"gemini[\s\-]?ultra", "gemini-ultra"),
+    (r"gemini[\s\-]?2\.5[\s\-]?(pro)", "gemini-2.5-pro"), (r"gemini[\s\-]?2\.5[\s\-]?(flash|f)[\s\-]?(lite|l)\b", "gemini-2.5-flash-lite"),
+    (r"gemini[\s\-]?2\.5[\s\-]?(flash|f)\b", "gemini-2.5-flash"),
+    (r"gemini[\s\-]?2(\.0)?[\s\-]?flash", "gemini-2.0-flash"),
+    (r"gemini[\s\-]?1\.5[\s\-]?flash[\s\-]?8b", "gemini-1.5-flash-8b"), (r"gemini[\s\-]?1\.5[\s\-]?flash", "gemini-1.5-flash"),
+    (r"gpt[\s\-]?5(\.\d)?[\s\-]?mini", r"gpt-5\1-mini"), (r"gpt[\s\-]?5\.(\d)", r"gpt-5.\1"), (r"gpt[\s\-]?5", "gpt-5"), (r"^o3$", "o3"), (r"grok[\s\-]?3", "grok-3"),
+    (r"llama[\s\-]?4[\s\-]?(mav)", "llama-4-maverick"), (r"llama[\s\-]?4[\s\-]?scout", "llama-4-scout"),
+    (r"llada[\s\-]?1\.5", "llada-1.5"), (r"llada[\s\-]?2(\.0)?[\s\-]?mini", "llada-2.0-mini"), (r"llada", "llada"),
+    (r"dream[\s\-]?v?0?\.?\d*[\s\-]?7b|\bdream\b", "dream"),
+    (r"phi[\s\-]?4", "phi-4"), (r"zephyr", "zephyr"),
     (r"palm[\s\-]?2", "palm-2"), (r"\bpalm\b", "palm"), (r"minerva", "minerva"),
     (r"code[\s\-]?llama", "codellama"),
     (r"llama[\s\-]?3\.2", "llama-3.2"), (r"llama[\s\-]?3\.1", "llama-3.1"), (r"llama[\s\-]?3", "llama-3"),
     (r"llama[\s\-]?2", "llama-2"), (r"llama[\s\-]?1|\bllama\b", "llama-1"),
     (r"mixtral", "mixtral-8x7b"), (r"mistral", "mistral"),
-    (r"qwen[\s\-]?2\.5[\s\-]?math", "qwen2.5-math"), (r"qwen[\s\-]?2\.5", "qwen2.5"),
+    (r"qwen[\s\-]?3", "qwen3"), (r"qwen[\s\-]?2\.5[\s\-]?math", "qwen2.5-math"), (r"qwen[\s\-]?2\.5", "qwen2.5"),
     (r"qwen[\s\-]?2[\s\-]?math", "qwen2-math"), (r"qwen[\s\-]?2", "qwen2"), (r"qwen[\s\-]?1\.5", "qwen1.5"),
     (r"qwen", "qwen"),
     (r"deepseek[\s\-]?math", "deepseek-math"), (r"deepseek[\s\-]?coder", "deepseek-coder"),
     (r"deepseek[\s\-]?r1", "deepseek-r1"), (r"deepseek[\s\-]?v3", "deepseek-v3"), (r"deepseek", "deepseek-llm"),
-    (r"gemma[\s\-]?2", "gemma-2"), (r"gemma", "gemma"),
-    (r"phi[\s\-]?3", "phi-3"), (r"phi[\s\-]?2", "phi-2"),
+    (r"gemma[\s\-]?3", "gemma-3"), (r"gemma[\s\-]?2", "gemma-2"), (r"gemma", "gemma"),
+    (r"phi[\s\-]?3\.5[\s\-]?mini", "phi-3.5-mini"), (r"phi[\s\-]?3\.5[\s\-]?moe", "phi-3.5-moe"), (r"phi[\s\-]?3\.5", "phi-3.5"), (r"phi[\s\-]?3[\s\-]?(mini|small|medium)", r"phi-3-\1"), (r"phi[\s\-]?3", "phi-3"), (r"phi[\s\-]?2", "phi-2"),
     (r"falcon", "falcon"), (r"vicuna", "vicuna"), (r"internlm[\s\-]?2", "internlm2"), (r"internlm", "internlm"),
     (r"yi[\s\-]", "yi"), (r"baichuan[\s\-]?2", "baichuan-2"), (r"galactica", "galactica"),
     (r"flan[\s\-]?t5", "flan-t5"), (r"\bt5\b", "t5"), (r"gpt[\s\-]?j", "gpt-j"), (r"gpt[\s\-]?neo", "gpt-neo"),
@@ -87,7 +122,7 @@ DERIVED = [
     (r"rft\b", "rft"), (r"mugglemath", "mugglemath"), (r"xwin[\s\-]?math", "xwin-math"),
 ]
 SIZE = re.compile(r"(\d+(?:\.\d+)?)\s*([bm])\b", re.I)
-VARIANT = re.compile(r"\b(instruct|chat|it|base|sft|rl)\b", re.I)
+VARIANT = re.compile(r"\b(instruct|chat|it|base|sft|rl|reasoning|mini)\b", re.I)
 # Prompt styles go to the Setup node, not to the model name.
 PROMPT_STYLES = re.compile(
     r"^(cot|chain[\s\-]of[\s\-]thoughts?|few[\s\-]shot|zero[\s\-]shot|standard|direct|vanilla|baseline|"
@@ -108,7 +143,18 @@ def model(text: str | None) -> str | None:
     if not text:
         return None
     t = text.lower().replace("_", " ")
-    for pat, canon in DERIVED + FAMILIES:
+    for pat, canon in DERIVED:
+        m = re.search(pat, t)
+        if m:
+            # 'Mistral-MetaMath-7B' -> 'metamath@mistral-7b': the same recipe on two base models is two systems
+            rest = (t[:m.start()] + " " + t[m.end():]).replace("qa", " ")
+            base = _family(rest)
+            return f"{canon}@{base}" if base else f"{canon}{_size(t)}"
+    return _family(t)
+
+
+def _family(t: str) -> str | None:
+    for pat, canon in FAMILIES:
         m = re.search(pat, t)
         if m:
             name = m.expand(canon) if "\\" in canon else canon
@@ -118,7 +164,7 @@ def model(text: str | None) -> str | None:
             else:
                 size = _size(t[m.end():] + " " + t)
             var = VARIANT.search(t[m.end():])
-            v = f"-{var.group(1).lower()}" if var and var.group(1).lower() in ("instruct", "chat", "it") else ""
+            v = f"-{var.group(1).lower()}" if var and var.group(1).lower() in ("instruct", "chat", "it", "reasoning", "mini") else ""
             return f"{name}{size}{v}"
     return None
 

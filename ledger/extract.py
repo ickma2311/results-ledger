@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
 import time
@@ -28,7 +29,7 @@ MODEL = "claude-haiku-5-5"
 PAPERS = DATA / "papers.jsonl"
 OUT = DATA / "results_raw.jsonl"
 BATCH_STATE = DATA / "batch_state.json"
-MAX_TOKENS = 16000
+MAX_TOKENS = int(os.environ.get("LEDGER_MAX_TOKENS", "16000"))  # 32000 for the retry of long papers
 
 S = {"type": "string"}
 S_NULL = {"anyOf": [{"type": "string"}, {"type": "null"}]}

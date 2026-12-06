@@ -3,3 +3,4 @@ data/*.tmp.rl
 __pycache__/
 *.pyc
 .venv/
+data/batch_state.json

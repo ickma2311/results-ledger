@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import shutil
 from itertools import combinations
 
@@ -32,6 +33,7 @@ import relate
 from . import normalize as N
 from .paths import DATA, STORE
 
+SUBSET = re.compile(r"subset|slice|sampled|\bn\s*=|[\-_]v\d\b", re.I)
 GAP_ABS = 1.0   # points on the percent scale
 GAP_REL = 0.03  # 3 percent of the larger number
 
@@ -51,9 +53,16 @@ def load_rows() -> tuple[list[dict], list[dict]]:
         tables = {t["n"]: t for t in papers[aid]["tables"]}
         for i, r in enumerate(rows):
             ds = N.dataset(r["dataset"])
-            if not ds or r["table_n"] not in tables:
-                continue
+            met = N.metric(r["metric"], " ".join(x for x in (r.get("sampling"), r.get("technique"), r.get("row_label")) if x))
+            if not ds or not met or r["table_n"] not in tables:
+                continue  # outside the area, or a number that is not a score (a drop, tokens, a rate of errors)
+            if SUBSET.search(f'{r["dataset"]} {r.get("row_label") or ""}'):
+                continue  # a slice of the benchmark ('GSM8K-v1', 'N=100', 'subset'), not the full test set
+            if not 0 <= r["value_pct"] <= 100:
+                continue  # a score is on the percent scale; anything else is a delta or a count
             key, base, name = N.system(r, e.get("proposed_method"))
+            if N.dataset(r.get("row_label") or "") or key in ("unknown", "random", "ours"):
+                continue  # a transposed table: the row label is a benchmark, so the method is not known
             setup_key, setup = N.setup(r)
             results.append({
                 "id": f"{aid}#t{r['table_n']}#{i}",
@@ -62,7 +71,7 @@ def load_rows() -> tuple[list[dict], list[dict]]:
                 "method": key, "method_name": name, "base": base,
                 "is_this_paper": bool(r.get("is_this_paper")),
                 "dataset": ds,
-                "metric": N.metric(r["metric"], r.get("sampling")),
+                "metric": met,
                 "value": float(r["value_pct"]),
                 "raw_value": float(r["value"]),
                 "label": r.get("row_label") or "",
@@ -109,7 +118,14 @@ def compare(results: list[dict]) -> tuple[list[dict], list[dict]]:
             elif gap >= GAP_ABS and gap >= GAP_REL * hi["value"]:
                 why = explain(hi, lo)
                 known = [w for w in why if "?" not in w]
-                kind = "explained" if known else ("unclear" if why else "unexplained")
+                stated = hi["setup_shots"] is not None and lo["setup_shots"] is not None
+                if known:
+                    kind = "explained"
+                elif why or not stated:
+                    kind = "unclear"  # a setup field is unknown, or a table does not state the shots
+                    why = why or ["setup not stated in either table"]
+                else:
+                    kind = "unexplained"  # same stated setup, different number
                 origin = next((x for x in (a, b) if x["is_this_paper"]), None)
                 disagree.append({"a": hi["id"], "b": lo["id"], "gap": gap, "explained_by": "; ".join(why) or "none found",
                                  "kind": kind, "vs_origin": bool(origin)})
