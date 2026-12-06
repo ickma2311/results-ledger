@@ -32,7 +32,7 @@ def conflicts(conn, dataset: str | None = None, kind: str | None = None, limit: 
         MATCH (pa:Paper)-[:REPORTS]->(a:Result)-[d:DISAGREES_WITH]->(b:Result)<-[:REPORTS]-(pb:Paper)
         MATCH (a)-[:OF_METHOD]->(m:Method), (a)-[:ON_DATASET]->(ds:Dataset), (a)-[:MEASURED_BY]->(x:Metric)
         WHERE ($dataset IS NULL OR ds.name = $dataset) AND ($kind IS NULL OR d.kind = $kind)
-        RETURN m.name AS method, ds.name AS dataset, x.name AS metric,
+        RETURN m.name AS method, m.key AS method_key, ds.name AS dataset, x.name AS metric,
                a.value AS high, pa.id AS high_paper, b.value AS low, pb.id AS low_paper,
                d.gap AS gap, d.kind AS kind, d.explained_by AS explained_by
         ORDER BY d.gap DESC LIMIT $limit""", dataset=dataset, kind=kind, limit=limit)
@@ -84,3 +84,38 @@ def origin(conn, method: str, dataset: str) -> list[dict]:
         RETURN m.name AS method, src.id AS origin_paper, own.value AS origin_value,
                other.id AS other_paper, r.value AS other_value,
                EXISTS { (other)-[:CITES]->(src) } AS cites_origin""", method=method, dataset=dataset)
+
+
+def datasets(conn) -> list[dict]:
+    return _rows(conn, """
+        MATCH (r:Result)-[:ON_DATASET]->(d:Dataset)
+        RETURN d.name AS dataset, count(r) AS results ORDER BY results DESC""")
+
+
+def neighborhood(conn, method: str, dataset: str) -> dict:
+    """Nodes and edges around one (method, benchmark): papers, results, setups, and the agree/disagree links."""
+    rows = _rows(conn, """
+        MATCH (p:Paper)-[:REPORTS]->(r:Result)-[:OF_METHOD]->(m:Method {key: $method}),
+              (r)-[:ON_DATASET]->(:Dataset {name: $dataset}), (r)-[:UNDER]->(s:Setup), (r)-[:MEASURED_BY]->(x:Metric)
+        RETURN p.id AS paper, p.title AS title, r.id AS result, r.value AS value, x.name AS metric,
+               s.key AS setup, m.name AS method""", method=method, dataset=dataset)
+    ids = [r["result"] for r in rows]
+    links = _rows(conn, """
+        MATCH (a:Result)-[e:DISAGREES_WITH|AGREES_WITH]->(b:Result)
+        WHERE a.id IN $ids AND b.id IN $ids
+        RETURN a.id AS source, b.id AS target, type(e) AS type, e.gap AS gap, e.explained_by AS why""", ids=ids)
+    cites = _rows(conn, """
+        MATCH (a:Paper)-[:CITES]->(b:Paper) WHERE a.id IN $ps AND b.id IN $ps
+        RETURN a.id AS source, b.id AS target""", ps=sorted({r["paper"] for r in rows}))
+    nodes, edges = {}, []
+    for r in rows:
+        nodes[r["paper"]] = {"id": r["paper"], "kind": "paper", "label": r["paper"], "title": r["title"]}
+        nodes[r["result"]] = {"id": r["result"], "kind": "result", "label": f"{r['value']:g} ({r['metric']})",
+                              "setup": r["setup"]}
+        edges.append({"source": r["paper"], "target": r["result"], "type": "REPORTS"})
+    for l in links:
+        edges.append(l)
+    for c in cites:
+        edges.append({**c, "type": "CITES"})
+    return {"method": rows[0]["method"] if rows else method, "dataset": dataset,
+            "nodes": list(nodes.values()), "edges": edges}

@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Results Ledger</title>
+<style>
+  :root { --bg:#f7f6f2; --ink:#1d1d1b; --mute:#6b6a64; --line:#dddbd2; --card:#fff;
+          --hi:#b4441c; --ok:#2f6f4f; --warn:#a86b00; --paper:#3b5b8c; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; background:var(--bg); color:var(--ink); }
+  header { padding:20px 28px 12px; border-bottom:1px solid var(--line); display:flex; gap:24px; align-items:baseline; flex-wrap:wrap; }
+  h1 { font-size:20px; margin:0; letter-spacing:-.01em; }
+  header p { margin:0; color:var(--mute); }
+  #stats { display:flex; gap:18px; padding:12px 28px; flex-wrap:wrap; font-variant-numeric:tabular-nums; }
+  #stats div { color:var(--mute); } #stats b { color:var(--ink); font-size:18px; margin-right:4px; }
+  main { display:grid; grid-template-columns:minmax(380px, 1fr) minmax(420px, 1.1fr); gap:20px; padding:0 28px 28px; }
+  section { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:16px; min-width:0; }
+  h2 { font-size:15px; margin:0 0 10px; }
+  .controls { display:flex; gap:8px; margin-bottom:10px; flex-wrap:wrap; }
+  select { font:inherit; padding:4px 6px; border:1px solid var(--line); border-radius:5px; background:#fff; }
+  table { width:100%; border-collapse:collapse; font-variant-numeric:tabular-nums; }
+  th, td { text-align:left; padding:6px 6px; border-bottom:1px solid var(--line); vertical-align:top; }
+  th { font-weight:600; color:var(--mute); font-size:12px; text-transform:uppercase; letter-spacing:.04em; }
+  tbody tr { cursor:pointer; } tbody tr:hover { background:#f3f1ea; } tr.sel { background:#efe9dc; }
+  .gap { color:var(--hi); font-weight:600; }
+  .tag { font-size:12px; padding:1px 6px; border-radius:10px; border:1px solid currentColor; white-space:nowrap; }
+  .explained { color:var(--ok); } .unclear { color:var(--warn); } .unexplained { color:var(--hi); }
+  .why { color:var(--mute); font-size:13px; }
+  a { color:var(--paper); }
+  #graph { width:100%; height:420px; border:1px solid var(--line); border-radius:6px; background:#fbfaf7; }
+  #detail { margin-top:10px; font-size:14px; }
+  .legend { display:flex; gap:14px; font-size:12px; color:var(--mute); margin-top:6px; flex-wrap:wrap; }
+  .legend i { display:inline-block; width:18px; height:3px; vertical-align:middle; margin-right:4px; }
+  @media (max-width: 900px) { main { grid-template-columns:1fr; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Results Ledger</h1>
+  <p>Benchmark numbers from papers, stored in a Relate graph. Two papers that report different numbers for the same model and benchmark make a conflict.</p>
+</header>
+<div id="stats"></div>
+<main>
+  <section>
+    <h2>Conflicts</h2>
+    <div class="controls">
+      <select id="ds"><option value="">All benchmarks</option></select>
+      <select id="kind">
+        <option value="">All kinds</option>
+        <option value="unexplained">Unexplained</option>
+        <option value="unclear">Unclear</option>
+        <option value="explained">Explained by setup</option>
+      </select>
+    </div>
+    <table><thead><tr><th>Model or method</th><th>Bench</th><th>High</th><th>Low</th><th>Gap</th><th>Kind</th></tr></thead>
+      <tbody id="conf"></tbody></table>
+  </section>
+  <section>
+    <h2 id="gtitle">Evidence graph</h2>
+    <svg id="graph"></svg>
+    <div class="legend">
+      <span><i style="background:var(--paper)"></i>paper reports result</span>
+      <span><i style="background:var(--hi)"></i>disagrees</span>
+      <span><i style="background:var(--ok)"></i>agrees</span>
+      <span><i style="background:#b9b6ab"></i>cites</span>
+    </div>
+    <div id="detail" class="why">Pick a conflict on the left.</div>
+  </section>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/d3@7/dist/d3.min.js"></script>
+<script>
+const $ = s => document.querySelector(s);
+const get = (p, q = {}) => fetch(p + "?" + new URLSearchParams(q)).then(r => r.json());
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const abs = id => `<a href="https://arxiv.org/abs/${esc(id)}" target="_blank" rel="noopener">${esc(id)}</a>`;
+
+async function init() {
+  const st = await get("/api/stats");
+  const pick = ["Paper", "Result", "Method", "Dataset", "AGREES_WITH", "DISAGREES_WITH", "CITES"];
+  const name = {Paper:"papers", Result:"results", Method:"models and methods", Dataset:"benchmarks",
+                AGREES_WITH:"agreements", DISAGREES_WITH:"conflicts", CITES:"citations"};
+  $("#stats").innerHTML = st.filter(s => pick.includes(s.what))
+    .map(s => `<div><b>${s.n.toLocaleString()}</b>${name[s.what]}</div>`).join("");
+  for (const d of await get("/api/datasets"))
+    $("#ds").insertAdjacentHTML("beforeend", `<option>${esc(d.dataset)}</option>`);
+  $("#ds").onchange = $("#kind").onchange = loadConflicts;
+  loadConflicts();
+}
+
+async function loadConflicts() {
+  const rows = await get("/api/conflicts", {dataset: $("#ds").value, kind: $("#kind").value, limit: 60});
+  const tb = $("#conf");
+  tb.innerHTML = rows.length ? "" : `<tr><td colspan="6" class="why">0 conflicts for this filter.</td></tr>`;
+  rows.forEach((r, i) => {
+    const tr = document.createElement("tr");
+    tr.innerHTML = `<td>${esc(r.method)}<div class="why">${esc(r.metric)}</div></td><td>${esc(r.dataset)}</td>
+      <td>${r.high}<div class="why">${abs(r.high_paper)}</div></td><td>${r.low}<div class="why">${abs(r.low_paper)}</div></td>
+      <td class="gap">${(+r.gap).toFixed(1)}</td><td><span class="tag ${esc(r.kind)}">${esc(r.kind)}</span></td>`;
+    tr.onclick = () => { tb.querySelectorAll("tr").forEach(x => x.classList.remove("sel")); tr.classList.add("sel"); show(r); };
+    tb.appendChild(tr);
+    if (i === 0) tr.click();
+  });
+}
+
+async function show(r) {
+  $("#gtitle").textContent = `Evidence graph: ${r.method} on ${r.dataset}`;
+  $("#detail").innerHTML = `<b>Why the numbers can differ:</b> ${esc(r.explained_by)}`;
+  const g = await get("/api/graph", {method: r.method_key, dataset: r.dataset});
+  draw(g);
+}
+
+function draw(g) {
+  const svg = d3.select("#graph"); svg.selectAll("*").remove();
+  const W = svg.node().clientWidth, H = svg.node().clientHeight;
+  const color = {REPORTS: "#3b5b8c", DISAGREES_WITH: "#b4441c", AGREES_WITH: "#2f6f4f", CITES: "#b9b6ab"};
+  const links = g.edges.map(e => ({...e}));
+  const nodes = g.nodes.map(n => ({...n}));
+  const sim = d3.forceSimulation(nodes)
+    .force("link", d3.forceLink(links).id(d => d.id).distance(d => d.type === "REPORTS" ? 50 : 110))
+    .force("charge", d3.forceManyBody().strength(-260))
+    .force("center", d3.forceCenter(W / 2, H / 2))
+    .force("collide", d3.forceCollide(34));
+  const link = svg.append("g").selectAll("line").data(links).join("line")
+    .attr("stroke", d => color[d.type]).attr("stroke-width", d => d.type === "REPORTS" ? 1.4 : 2.6)
+    .attr("stroke-dasharray", d => d.type === "CITES" ? "4 3" : null);
+  link.append("title").text(d => d.type + (d.gap ? ` (gap ${d.gap}; ${d.why})` : ""));
+  const node = svg.append("g").selectAll("g").data(nodes).join("g")
+    .call(d3.drag().on("start", (e, d) => { if (!e.active) sim.alphaTarget(.3).restart(); d.fx = d.x; d.fy = d.y; })
+                   .on("drag", (e, d) => { d.fx = e.x; d.fy = e.y; })
+                   .on("end", (e, d) => { if (!e.active) sim.alphaTarget(0); d.fx = d.fy = null; }));
+  node.append("circle").attr("r", d => d.kind === "paper" ? 9 : 6)
+    .attr("fill", d => d.kind === "paper" ? "#3b5b8c" : "#fff")
+    .attr("stroke", d => d.kind === "paper" ? "#3b5b8c" : "#1d1d1b").attr("stroke-width", 1.5);
+  node.append("text").text(d => d.label).attr("x", 11).attr("y", 4).attr("font-size", 11)
+    .attr("fill", d => d.kind === "paper" ? "#3b5b8c" : "#1d1d1b");
+  node.append("title").text(d => d.kind === "paper" ? d.title : `setup: ${d.setup}`);
+  sim.on("tick", () => {
+    link.attr("x1", d => d.source.x).attr("y1", d => d.source.y).attr("x2", d => d.target.x).attr("y2", d => d.target.y);
+    node.attr("transform", d => `translate(${Math.max(12, Math.min(W - 90, d.x))},${Math.max(12, Math.min(H - 12, d.y))})`);
+  });
+}
+init();
+</script>
+</body>
+</html>
