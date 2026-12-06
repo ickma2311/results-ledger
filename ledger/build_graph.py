@@ -82,11 +82,42 @@ def load_rows(extracted: list[dict] | None = None) -> tuple[list[dict], list[dic
                 "setup_key": setup_key, **{f"setup_{k}": v for k, v in setup.items()},
             })
         papers[aid]["proposed_method_name"] = e.get("proposed_method")
-    # one number per (paper, method, dataset, metric, setup): keep the first (main table first)
-    uniq = {}
+    return [p for a, p in papers.items() if a in seen_papers], pick_main(results)
+
+
+MEAN = re.compile(r"\bmean\b|\bavg\b|\baverage\b|\boverall\b", re.I)
+# Row labels of one run among several: a seed, a k, a length, a budget, a step.
+VARIANT_RUN = re.compile(r"\bseed\b|\bk\s*=|\blen(gth)?\b|\bbudget\b|\bstep\b|\bepoch\b|\brun\s*\d", re.I)
+
+
+def pick_main(results: list[dict]) -> list[dict]:
+    """One number per (paper, method, dataset, metric, setup).
+
+    Use the first table that has the key (main table first). Inside that table, when there are several numbers
+    (seeds, k values, lengths), take the mean row; else the one row with no run marker in its label. When the rule
+    cannot choose between runs of one row, keep the first number, mark it `ambiguous`, and leave it out of the
+    conflict check."""
+    groups: dict[tuple, list[dict]] = {}
     for r in results:
-        uniq.setdefault((r["paper"], r["method"], r["dataset"], r["metric"], r["setup_key"]), r)
-    return [p for a, p in papers.items() if a in seen_papers], list(uniq.values())
+        groups.setdefault((r["paper"], r["method"], r["dataset"], r["metric"], r["setup_key"]), []).append(r)
+    out = []
+    for rs in groups.values():
+        same_table = [r for r in rs if r["table_key"] == rs[0]["table_key"]]
+        if len({r["value"] for r in same_table}) == 1:
+            out.append({**same_table[0], "ambiguous": False})
+            continue
+        means = [r for r in same_table if MEAN.search(r["label"])]
+        plain = [r for r in same_table if not VARIANT_RUN.search(r["label"])]
+        for cand in (means, plain):
+            if cand and len({r["value"] for r in cand}) == 1:
+                out.append({**cand[0], "ambiguous": False})
+                break
+        else:
+            # Runs of one row (same label, or all labels carry a run marker): no main number. Otherwise the
+            # rows are different rows of the table, and the first one stays (main row first), as before.
+            runs = len({r["label"] for r in same_table}) == 1 or not plain
+            out.append({**same_table[0], "ambiguous": runs})
+    return out
 
 
 SETUP_FIELDS = ["shots", "cot", "sampling", "tool_use", "style"]
@@ -107,6 +138,8 @@ def explain(a: dict, b: dict) -> list[str]:
 def compare(results: list[dict]) -> tuple[list[dict], list[dict]]:
     groups: dict[tuple, list[dict]] = {}
     for r in results:
+        if r.get("ambiguous"):
+            continue  # the paper has several numbers for this key and the rule cannot pick one
         groups.setdefault((r["method"], r["dataset"], r["metric"]), []).append(r)
     agree, disagree = [], []
     for rs in groups.values():
@@ -193,7 +226,7 @@ def build(store) -> dict:
             "MATCH (p:Paper {id: r.paper}), (m:Method {key: r.method}), (d:Dataset {name: r.dataset}), "
             "(x:Metric {name: r.metric}), (s:Setup {key: r.setup_key}), (t:Table {key: r.table_key}) "
             "CREATE (res:Result {id: r.id, value: r.value, raw_value: r.raw_value, label: r.label, scaled: r.scaled, "
-            "copied_from: r.copied_from, in_source: true}) "
+            "copied_from: r.copied_from, ambiguous: r.ambiguous, in_source: true}) "
             "CREATE (p)-[:REPORTS]->(res), (res)-[:OF_METHOD]->(m), (res)-[:ON_DATASET]->(d), "
             "(res)-[:MEASURED_BY]->(x), (res)-[:UNDER]->(s), (res)-[:FROM_TABLE]->(t)", {"rows": ch})
     prop = [{"p": r["paper"], "m": r["method"]} for r in results if r["is_this_paper"]]
@@ -209,6 +242,7 @@ def build(store) -> dict:
         "papers": len(papers), "results": len(results), "methods": len(methods), "tables": len(used_tables),
         "setups": len(setups), "cites": len(cites), "agrees": len(agree), "disagrees": len(disagree),
         "unexplained": sum(d["kind"] == "unexplained" for d in disagree),
+        "ambiguous": sum(r["ambiguous"] for r in results),
     }
     check = conn.execute("MATCH (r:Result) RETURN count(r) AS n").single()["n"]
     conn.close()

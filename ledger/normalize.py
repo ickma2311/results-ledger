@@ -54,9 +54,15 @@ NOT_A_SCORE = re.compile(
     r"cost|ratio|\bpdr\b|non[\s\-]?determinism|calls|steps|flops|memory|#|count|std|variance|rank", re.I)
 
 
+# Scores that are not answer accuracy: output format (valid JSON, parse rate) and calibration (ECE, Brier, AUROC).
+NOT_ACCURACY = re.compile(
+    r"output[\s\-_.]*acc|json|valid|pars(e|ing|able)|format|\bece\b|brier|calibrat|auroc|\bauc\b", re.I)
+
+
 def metric(name: str, sampling: str | None) -> str | None:
-    """A top-1 or sampling score key, or None for a number that is not a score (a drop, a rate of errors, tokens)."""
-    if NOT_A_SCORE.search(name or ""):
+    """A top-1 or sampling score key, or None for a number that is not a score (a drop, a rate of errors, tokens)
+    or a score of something other than the answer (output format, calibration)."""
+    if NOT_A_SCORE.search(name or "") or NOT_ACCURACY.search(name or ""):
         return None
     n = f"{name or ''} {sampling or ''}".lower()
     m = re.search(r"maj\s*@?\s*(\d+)|majority\D*(\d+)", n)
@@ -215,10 +221,11 @@ def setup(row: dict) -> tuple[str, dict]:
 
 
 def scale_values(rows: list[dict]) -> None:
-    """Put fractions on the percent scale when a whole table uses fractions (0.568 -> 56.8)."""
-    by_table: dict[int, list[dict]] = {}
+    """Put fractions on the percent scale when all numbers of one metric in a table are fractions (0.568 -> 56.8).
+    Grouped by (table, metric), not by table: a table can hold fractions next to other numbers (tokens, nats)."""
+    by_table: dict[tuple, list[dict]] = {}
     for r in rows:
-        by_table.setdefault(r["table_n"], []).append(r)
+        by_table.setdefault((r["table_n"], (r.get("metric") or "").strip().lower()), []).append(r)
     for rs in by_table.values():
         if rs and all(0 <= r["value"] <= 1.0 for r in rs) and any(r["value"] not in (0, 1) for r in rs):
             for r in rs:
